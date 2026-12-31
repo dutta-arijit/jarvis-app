@@ -43,7 +43,7 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_PAUSE = "com.jarvis.assistant.PAUSE_WAKE"
         const val ACTION_RESUME = "com.jarvis.assistant.RESUME_WAKE"
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip"
-        private const val GRAMMAR = """["hello jarvis","hey jarvis","hi jarvis","ok jarvis","[unk]"]"""
+        private const val GRAMMAR = """["hello jarvis","hey jarvis","hi jarvis","ok jarvis","jarvis","[unk]"]"""
         @Volatile var isMainActive = false
         @Volatile var isRunning = false
     }
@@ -64,17 +64,16 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
 
     private val recCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
-            val count = configs?.size ?: 0
             val inCall = audioManager.mode == AudioManager.MODE_IN_CALL ||
                 audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
-            val myActive = if (runningLoop.get() || inBgDialog.get()) 1 else 0
-            val busy = inCall || count > myActive
-            if (busy) {
+            val silenced = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                (configs?.any { it.isClientSilenced } == true)
+            if (inCall || silenced) {
                 pausedByOtherApp.set(true)
                 inBgDialog.set(false)
                 stopAudioLoop()
             } else if (pausedByOtherApp.getAndSet(false)) {
-                mainHandler.postDelayed({ if (!isMainActive && !inBgDialog.get()) startAudioLoop() }, 1500)
+                mainHandler.postDelayed({ if (!isMainActive && !inBgDialog.get()) startAudioLoop() }, 1800)
             }
         }
     }
@@ -88,7 +87,7 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audioManager.registerAudioRecordingCallback(recCallback, mainHandler)
         tts = TextToSpeech(this, this)
-        startForegroundNotification("Standby • Preparing offline wake engine...")
+        startForegroundNotification("Preparing offline wake engine...")
         Thread { initModelAndStart() }.start()
     }
 
@@ -197,9 +196,9 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
                 startForegroundNotification("Standby • Say Hello Jarvis")
                 if (!isMainActive) startAudioLoop()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             mainHandler.post {
-                startForegroundNotification("Standby • Connect internet once to download wake model")
+                startForegroundNotification("Wake model error: ${e.message ?: "check internet"}")
             }
         }
     }
@@ -218,7 +217,7 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
             .readTimeout(120, TimeUnit.SECONDS)
             .build()
         http.newCall(Request.Builder().url(MODEL_URL).build()).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("Download failed")
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             resp.body!!.byteStream().use { input ->
                 FileOutputStream(zipFile).use { output -> input.copyTo(output) }
             }
@@ -256,7 +255,7 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
                     sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
                 ).coerceAtLeast(4096)
                 recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
                     sampleRate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -276,13 +275,11 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
                         val isFinal = rec.acceptWaveForm(buf, read)
                         val json = if (isFinal) rec.result else rec.partialResult
                         val low = json.lowercase()
-                        if (low.contains("hello jarvis") || low.contains("hey jarvis") ||
-                            low.contains("hi jarvis") || low.contains("ok jarvis")
-                        ) {
+                        if (low.contains("jarvis")) {
                             runningLoop.set(false)
                             inBgDialog.set(true)
                             mainHandler.post {
-                                startForegroundNotification("Listening in background...")
+                                startForegroundNotification("Wake heard • Listening...")
                                 speakBg("Yes, Sir?", "BG_LISTEN")
                             }
                             break
@@ -309,8 +306,8 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        mainHandler.post { startForegroundNotification("Listening in background...") }
-        val wav = recordSilenceStoppedWav(initialTimeoutMs = if (isFollowUp) 3800L else 5000L)
+        mainHandler.post { startForegroundNotification("Listening for your command...") }
+        val wav = recordSilenceStoppedWav(initialTimeoutMs = if (isFollowUp) 4200L else 5500L)
         if (wav == null || isMainActive || pausedByOtherApp.get()) {
             inBgDialog.set(false)
             mainHandler.post {
@@ -331,7 +328,7 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
         val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
             sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -344,6 +341,8 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
         var heardSpeech = false
         var silentMs = 0L
         var elapsedMs = 0L
+        var noiseFloor = 150.0
+        var calChunks = 0
 
         try {
             recorder.startRecording()
@@ -361,7 +360,13 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
                     pcmOut.write((v shr 8) and 0xFF)
                 }
                 val rms = sqrt(sumSq / read)
-                if (rms > 520.0) {
+                if (calChunks < 2) {
+                    noiseFloor = (noiseFloor + rms) * 0.5
+                    calChunks++
+                    continue
+                }
+                val speechThresh = (noiseFloor * 1.7).coerceIn(180.0, 900.0)
+                if (rms > speechThresh) {
                     heardSpeech = true
                     silentMs = 0L
                 } else {
@@ -378,7 +383,7 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
             try { recorder.release() } catch (_: Exception) {}
         }
 
-        if (!heardSpeech || pcmOut.size() < 4000) return null
+        if (!heardSpeech || pcmOut.size() < 3200) return null
         return wrapPcmAsWav(pcmOut.toByteArray(), sampleRate)
     }
 

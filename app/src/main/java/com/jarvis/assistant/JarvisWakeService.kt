@@ -218,6 +218,7 @@ class JarvisWakeService : Service() {
         workerThread = Thread {
             var recorder: AudioRecord? = null
             var rec: Recognizer? = null
+            var needRecover = false
             try {
                 val sampleRate = 16000
                 val minBuf = AudioRecord.getMinBufferSize(
@@ -239,7 +240,6 @@ class JarvisWakeService : Service() {
                 val buf = ShortArray(2048)
                 recorder.startRecording()
 
-                var needRecover = false
                 while (runningLoop.get() && !isMainActive && !pausedByOtherApp.get()) {
                     val read = recorder.read(buf, 0, buf.size)
                     if (read < 0) {

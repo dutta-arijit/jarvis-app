@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.AlarmClock
 import android.provider.ContactsContract
@@ -282,5 +285,96 @@ class PhoneController(private val ctx: Context) {
     fun getCurrentDate(): String {
         val d = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US).format(Date())
         return "Today is $d, Sir."
+    }
+
+    private val timerHandler = Handler(Looper.getMainLooper())
+    private var activeTimer: Runnable? = null
+
+    fun getBatteryStatus(): String {
+        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val charging = bm.isCharging
+        val state = if (charging) "and currently charging" else "and running on battery"
+        return "Battery is at $pct percent $state, Sir."
+    }
+
+    fun getMorningBriefing(): String {
+        val t = SimpleDateFormat("h:mm a", Locale.US).format(Date())
+        val d = SimpleDateFormat("EEEE, MMMM d", Locale.US).format(Date())
+        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val weather = getWeatherKolkata().removeSuffix(" Sir.").removeSuffix(",")
+        val notifs = JarvisNotificationService.getSummary()
+        return "Good day, Sir. It is $t on $d. Battery is at $pct percent. $weather $notifs"
+    }
+
+    fun sendWhatsApp(rawTarget: String): String {
+        val parts = rawTarget.split("|", limit = 2)
+        val who = parts.getOrNull(0)?.trim().orEmpty()
+        val msg = parts.getOrNull(1)?.trim().orEmpty()
+        if (who.isEmpty()) return "Who would you like to message on WhatsApp, Sir?"
+
+        var number: String? = who.replace(Regex("[^0-9+]"), "").takeIf { it.length >= 8 }
+        var matchedName = who
+        if (number == null && ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            ctx.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null
+            )?.use { c ->
+                val lowQ = who.lowercase()
+                while (c.moveToNext()) {
+                    val name = c.getString(0)?.trim().orEmpty()
+                    val num = c.getString(1)?.trim().orEmpty()
+                    if (name.lowercase() == lowQ || name.lowercase().contains(lowQ)) {
+                        number = num
+                        matchedName = name
+                        break
+                    }
+                }
+            }
+        }
+        val cleanNum = number?.replace(Regex("[^0-9]"), "").orEmpty()
+        if (cleanNum.isEmpty()) return "I could not find $who in your contacts for WhatsApp, Sir."
+        val fullNum = if (cleanNum.length == 10) "91$cleanNum" else cleanNum
+        val url = "https://wa.me/$fullNum?text=${Uri.encode(msg)}"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            setPackage("com.whatsapp")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            ctx.startActivity(intent)
+            "Opening WhatsApp chat with $matchedName, Sir."
+        } catch (_: Exception) {
+            val web = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            ctx.startActivity(web)
+            "Opening WhatsApp for $matchedName, Sir."
+        }
+    }
+
+    fun startTimer(seconds: Int, label: String, onFinished: () -> Unit): String {
+        val sec = seconds.coerceIn(5, 7200)
+        activeTimer?.let { timerHandler.removeCallbacks(it) }
+        val r = Runnable {
+            activeTimer = null
+            onFinished()
+        }
+        activeTimer = r
+        timerHandler.postDelayed(r, sec * 1000L)
+        val mins = sec / 60
+        val rem = sec % 60
+        val desc = when {
+            mins > 0 && rem > 0 -> "$mins minutes and $rem seconds"
+            mins > 0 -> "$mins minutes"
+            else -> "$rem seconds"
+        }
+        return "$label set for $desc, Sir."
+    }
+
+    fun cancelTimer(): String {
+        val had = activeTimer != null
+        activeTimer?.let { timerHandler.removeCallbacks(it) }
+        activeTimer = null
+        return if (had) "Timer cancelled, Sir." else "No active timer is running, Sir."
     }
 }

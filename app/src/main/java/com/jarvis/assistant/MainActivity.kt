@@ -299,6 +299,29 @@ class MainActivity : AppCompatActivity() {
             }
             "lock_phone" -> speak(phone.lockPhone(), standbyAfter = true)
             "unlock_phone" -> speak(phone.wakeScreen(), listenAfter = true)
+            "battery" -> speak(phone.getBatteryStatus(), listenAfter = true)
+            "whatsapp" -> speak(phone.sendWhatsApp(r.target), listenAfter = false)
+            "cancel_timer" -> speak(phone.cancelTimer(), listenAfter = true)
+            "focus_mode" -> {
+                phone.adjustVolume("mute")
+                val msg = phone.startTimer(1500, "Focus mode") {
+                    mainHandler.post { speak("Focus session complete, Sir.", listenAfter = true) }
+                }
+                speak(msg, standbyAfter = true)
+            }
+            "timer" -> {
+                val secs = r.target.toIntOrNull() ?: 300
+                val msg = phone.startTimer(secs, "Timer") {
+                    mainHandler.post { speak("Your timer is complete, Sir.", listenAfter = true) }
+                }
+                speak(msg, listenAfter = true)
+            }
+            "morning_briefing" -> {
+                scope.launch {
+                    val b = withContext(Dispatchers.IO) { phone.getMorningBriefing() }
+                    speak(b, listenAfter = true)
+                }
+            }
             "weather" -> {
                 scope.launch {
                     val w = withContext(Dispatchers.IO) { phone.getWeatherKolkata() }

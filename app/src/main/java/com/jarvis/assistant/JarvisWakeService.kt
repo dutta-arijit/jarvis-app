@@ -410,6 +410,10 @@ class JarvisWakeService : Service() {
                 lowT.contains("unlock") && (lowT.contains("phone") || lowT.contains("screen")) -> act = "unlock_phone"
                 lowT.contains("wake") && lowT.contains("screen") -> act = "unlock_phone"
                 lowT.contains("lock") && (lowT.contains("phone") || lowT.contains("screen")) -> act = "lock_phone"
+                lowT.contains("morning briefing") || lowT.contains("daily briefing") -> act = "morning_briefing"
+                lowT.contains("battery") || lowT.contains("system status") -> act = "battery"
+                lowT.contains("focus mode") -> act = "focus_mode"
+                lowT.contains("cancel timer") -> act = "cancel_timer"
             }
         }
 
@@ -435,6 +439,22 @@ class JarvisWakeService : Service() {
             "weather" -> phone.getWeatherKolkata() to "BG_FOLLOWUP"
             "lock_phone" -> phone.lockPhone() to "BG_STANDBY"
             "unlock_phone" -> phone.wakeScreen() to "BG_FOLLOWUP"
+            "morning_briefing" -> phone.getMorningBriefing() to "BG_FOLLOWUP"
+            "battery" -> phone.getBatteryStatus() to "BG_FOLLOWUP"
+            "whatsapp" -> phone.sendWhatsApp(tgt) to "BG_STANDBY"
+            "focus_mode" -> {
+                phone.adjustVolume("mute")
+                phone.startTimer(1500, "Focus mode") {
+                    mainHandler.post { speakBg("Focus session complete, Sir.", "BG_STANDBY") }
+                } to "BG_STANDBY"
+            }
+            "timer" -> {
+                val secs = tgt.toIntOrNull() ?: 300
+                phone.startTimer(secs, "Timer") {
+                    mainHandler.post { speakBg("Your timer is complete, Sir.", "BG_STANDBY") }
+                } to "BG_FOLLOWUP"
+            }
+            "cancel_timer" -> phone.cancelTimer() to "BG_FOLLOWUP"
             else -> r.reply to "BG_FOLLOWUP"
         }
 

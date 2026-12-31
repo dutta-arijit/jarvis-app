@@ -19,8 +19,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
@@ -30,13 +28,12 @@ import org.vosk.Recognizer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 import kotlin.math.sqrt
 
-class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
+class JarvisWakeService : Service() {
     companion object {
         const val CHANNEL_ID = "jarvis_standby_channel"
         const val EXTRA_WAKE = "extra_wake"
@@ -53,8 +50,7 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
     private lateinit var prefs: Prefs
     private lateinit var phone: PhoneController
     private lateinit var gemini: GeminiClient
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    private lateinit var speaker: VoiceSpeaker
 
     private val runningLoop = AtomicBoolean(false)
     private val inBgDialog = AtomicBoolean(false)
@@ -86,46 +82,16 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
         gemini = GeminiClient(prefs)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audioManager.registerAudioRecordingCallback(recCallback, mainHandler)
-        tts = TextToSpeech(this, this)
+        speaker = VoiceSpeaker(this, prefs)
         startForegroundNotification("Preparing offline wake engine...")
         Thread { initModelAndStart() }.start()
-    }
-
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale.UK
-            tts?.setSpeechRate(prefs.speechRate)
-            tts?.setPitch(prefs.speechPitch)
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) {
-                    when (utteranceId) {
-                        "BG_LISTEN" -> Thread { captureAndAnswer(isFollowUp = false) }.start()
-                        "BG_FOLLOWUP" -> Thread { captureAndAnswer(isFollowUp = true) }.start()
-                        "BG_STANDBY" -> {
-                            inBgDialog.set(false)
-                            mainHandler.post {
-                                startForegroundNotification("Standby • Say Hello Jarvis")
-                                if (!isMainActive) startAudioLoop()
-                            }
-                        }
-                    }
-                }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    inBgDialog.set(false)
-                    mainHandler.post { if (!isMainActive) startAudioLoop() }
-                }
-            })
-            ttsReady = true
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_PAUSE -> {
                 inBgDialog.set(false)
-                tts?.stop()
+                speaker.stop()
                 stopAudioLoop()
             }
             ACTION_RESUME -> if (!isMainActive && !inBgDialog.get()) startAudioLoop()
@@ -140,7 +106,7 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
         mainHandler.removeCallbacksAndMessages(null)
         try { audioManager.unregisterAudioRecordingCallback(recCallback) } catch (_: Exception) {}
         stopAudioLoop()
-        try { tts?.shutdown() } catch (_: Exception) {}
+        try { speaker.shutdown() } catch (_: Exception) {}
         try { voskModel?.close() } catch (_: Exception) {}
         voskModel = null
         super.onDestroy()
@@ -176,16 +142,19 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun speakBg(text: String, nextAction: String) {
-        if (!ttsReady) {
-            if (nextAction == "BG_LISTEN") {
-                Thread { captureAndAnswer(isFollowUp = false) }.start()
-            } else {
-                inBgDialog.set(false)
-                mainHandler.post { if (!isMainActive) startAudioLoop() }
+        speaker.speak(text = text, onDone = {
+            when (nextAction) {
+                "BG_LISTEN" -> Thread { captureAndAnswer(isFollowUp = false) }.start()
+                "BG_FOLLOWUP" -> Thread { captureAndAnswer(isFollowUp = true) }.start()
+                else -> {
+                    inBgDialog.set(false)
+                    mainHandler.post {
+                        startForegroundNotification("Standby • Say Hello Jarvis")
+                        if (!isMainActive) startAudioLoop()
+                    }
+                }
             }
-            return
-        }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, nextAction)
+        })
     }
 
     private fun initModelAndStart() {
@@ -413,7 +382,7 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun executeBackgroundReply(r: JarvisReply) {
-        val lowT = r.transcript.lowercase().replace(Regex("[^a-z0-9\s:]"), " ").replace(Regex("\s+"), " ").trim()
+        val lowT = r.transcript.lowercase().replace(Regex("[^a-z0-9\\s:]"), " ").replace(Regex("\\s+"), " ").trim()
         if (r.action == "standby" || lowT.contains("standby") || lowT.contains("stand by") || lowT.contains("go to sleep")) {
             mainHandler.post { speakBg("Standing by, Sir.", "BG_STANDBY") }
             return

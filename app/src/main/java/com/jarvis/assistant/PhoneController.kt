@@ -45,9 +45,9 @@ class PhoneController(private val ctx: Context) {
 
     fun openApp(rawName: String, fromBackground: Boolean = false): String {
         val q = rawName.lowercase()
-            .replace(Regex("[^a-z0-9\s]"), " ")
-            .replace(Regex("\b(the|app|application|please|my|jarvis)\b"), " ")
-            .replace(Regex("\s+"), " ")
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\b(the|app|application|please|my|jarvis)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
         if (q.isEmpty()) return "Which application would you like me to open, Sir?"
         if (fromBackground && !Settings.canDrawOverlays(ctx)) {

@@ -14,8 +14,6 @@ import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -32,14 +30,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
-class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var prefs: Prefs
     private lateinit var phone: PhoneController
     private lateinit var gemini: GeminiClient
-    private var tts: TextToSpeech? = null
+    private lateinit var speaker: VoiceSpeaker
     private var ttsReady = false
     private var recognizer: SpeechRecognizer? = null
     private var isListening = false
@@ -56,7 +53,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         prefs = Prefs(this)
         phone = PhoneController(this)
         gemini = GeminiClient(prefs)
-        tts = TextToSpeech(this, this)
+        speaker = VoiceSpeaker(this, prefs) {
+            ttsReady = true
+            if (prefs.apiKey.isNotEmpty()) {
+                val fromWake = intent?.getBooleanExtra(JarvisWakeService.EXTRA_WAKE, false) == true
+                intent?.removeExtra(JarvisWakeService.EXTRA_WAKE)
+                speak(if (fromWake) "Yes, Sir. What can I do for you?" else "Online, Sir.", listenAfter = true)
+            }
+        }
 
         webView = WebView(this).apply {
             setBackgroundColor(0xFF000000.toInt())
@@ -105,50 +109,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         stopListening()
-        tts?.shutdown()
+        speaker.shutdown()
         super.onDestroy()
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale.UK
-            tts?.setSpeechRate(prefs.speechRate)
-            tts?.setPitch(prefs.speechPitch)
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    setOrbState("speaking")
-                }
-                override fun onDone(utteranceId: String?) {
-                    setOrbState("idle")
-                    if (utteranceId == "LISTEN_AFTER") {
-                        mainHandler.post { startListening() }
-                    } else if (utteranceId == "STANDBY_AFTER") {
-                        mainHandler.post { enterStandby() }
-                    }
-                }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    setOrbState("idle")
-                }
-            })
-            ttsReady = true
-            if (prefs.apiKey.isNotEmpty()) {
-                val fromWake = intent?.getBooleanExtra(JarvisWakeService.EXTRA_WAKE, false) == true
-                intent?.removeExtra(JarvisWakeService.EXTRA_WAKE)
-                speak(if (fromWake) "Yes, Sir. What can I do for you?" else "Online, Sir.", listenAfter = true)
-            }
-        }
-    }
-
     private fun speak(text: String, listenAfter: Boolean = false, standbyAfter: Boolean = false) {
-        if (!ttsReady) return
         stopListening()
-        val id = when {
-            standbyAfter -> "STANDBY_AFTER"
-            listenAfter -> "LISTEN_AFTER"
-            else -> "SAY_ONLY"
-        }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        speaker.speak(
+            text = text,
+            onStart = { setOrbState("speaking") },
+            onDone = {
+                setOrbState("idle")
+                if (standbyAfter) {
+                    enterStandby()
+                } else if (listenAfter && JarvisWakeService.isMainActive) {
+                    startListening()
+                }
+            }
+        )
     }
 
     private fun startListening() {
@@ -348,7 +326,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         @JavascriptInterface
         fun onOrbTap() {
             mainHandler.post {
-                tts?.stop()
+                speaker.stop()
                 startListening()
             }
         }
@@ -368,6 +346,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val keyInput = EditText(this).apply {
             hint = "Paste Gemini API Key"
             setText(prefs.apiKey)
+        }
+        val elevenKeyInput = EditText(this).apply {
+            hint = "ElevenLabs API Key (optional, sk_...)"
+            setText(prefs.elevenKey)
+        }
+        val elevenVoiceInput = EditText(this).apply {
+            hint = "ElevenLabs Voice ID (default: Daniel)"
+            setText(prefs.elevenVoiceId)
         }
         val bgCheck = CheckBox(this).apply {
             text = "Background \"Hello Jarvis\" Standby Service"
@@ -392,6 +378,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
         box.addView(keyInput)
+        box.addView(elevenKeyInput)
+        box.addView(elevenVoiceInput)
         box.addView(bgCheck)
         box.addView(overlayBtn)
         box.addView(notifBtn)
@@ -402,6 +390,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .setView(box)
             .setPositiveButton("Save") { _, _ ->
                 prefs.apiKey = keyInput.text.toString()
+                prefs.elevenKey = elevenKeyInput.text.toString()
+                prefs.elevenVoiceId = elevenVoiceInput.text.toString()
                 prefs.bgWakeEnabled = bgCheck.isChecked
                 if (!prefs.bgWakeEnabled) stopService(Intent(this, JarvisWakeService::class.java))
                 speak("Settings updated, Sir.", listenAfter = true)

@@ -9,6 +9,17 @@ class Prefs(ctx: Context) {
         get() = sp.getString("api_key", "") ?: ""
         set(v) = sp.edit().putString("api_key", v.trim()).apply()
 
+    var elevenKey: String
+        get() = sp.getString("eleven_key", "") ?: ""
+        set(v) {
+            val clean = v.trim().let { if (it.startsWith("Sk_")) "sk_" + it.substring(3) else it }
+            sp.edit().putString("eleven_key", clean).apply()
+        }
+
+    var elevenVoiceId: String
+        get() = sp.getString("eleven_voice_id", "onwK4e9ZLuTAKqWW03F9")?.ifBlank { "onwK4e9ZLuTAKqWW03F9" } ?: "onwK4e9ZLuTAKqWW03F9"
+        set(v) = sp.edit().putString("eleven_voice_id", v.trim().ifBlank { "onwK4e9ZLuTAKqWW03F9" }).apply()
+
     var bgWakeEnabled: Boolean
         get() = sp.getBoolean("bg_wake", true)
         set(v) = sp.edit().putBoolean("bg_wake", v).apply()

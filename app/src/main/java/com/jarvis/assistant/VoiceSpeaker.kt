@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import okhttp3.MediaType.Companion.toMediaType
@@ -100,14 +101,15 @@ class VoiceSpeaker(
             } else {
                 mainHandler.post {
                     if (mySeq != seq) return@post
-                    speakOffline(text, onStart, onDone)
+                    Toast.makeText(ctx, "ElevenLabs: $lastElevenError", Toast.LENGTH_SHORT).show()
+                    onDone?.invoke()
                 }
             }
         }.start()
     }
 
     private fun fetchElevenLabsMp3(text: String, apiKey: String, voiceId: String): File? {
-        val models = listOf("eleven_flash_v2_5", "eleven_multilingual_v2")
+        val models = listOf("eleven_flash_v2_5", "eleven_multilingual_v2", "eleven_turbo_v2_5")
         for (m in models) {
             try {
                 val bodyJson = JSONObject().apply {

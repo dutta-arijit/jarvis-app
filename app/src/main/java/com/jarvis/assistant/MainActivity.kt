@@ -235,6 +235,14 @@ class MainActivity : AppCompatActivity() {
             speak(res, listenAfter = false)
             return
         }
+        if (low.contains("time") && (low.contains("what") || low == "time" || low.contains("tell me"))) {
+            speak(phone.getCurrentTime(), listenAfter = true)
+            return
+        }
+        if (low.contains("date") && (low.contains("what") || low.contains("today"))) {
+            speak(phone.getCurrentDate(), listenAfter = true)
+            return
+        }
         if (low.contains("flashlight on") || low.contains("torch on")) {
             speak(phone.setFlashlight(true), listenAfter = true)
             return

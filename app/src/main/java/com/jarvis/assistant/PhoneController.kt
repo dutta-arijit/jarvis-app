@@ -15,6 +15,9 @@ import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class PhoneController(private val ctx: Context) {
@@ -269,5 +272,15 @@ class PhoneController(private val ctx: Context) {
         } catch (_: Exception) {
             "I could not wake the screen, Sir."
         }
+    }
+
+    fun getCurrentTime(): String {
+        val t = SimpleDateFormat("h:mm a", Locale.US).format(Date())
+        return "It is currently $t, Sir."
+    }
+
+    fun getCurrentDate(): String {
+        val d = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US).format(Date())
+        return "Today is $d, Sir."
     }
 }

@@ -82,42 +82,57 @@ STRICT RULES:
             })
         }
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
-        val req = Request.Builder()
-            .url(url)
-            .addHeader("x-goog-api-key", key)
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
+        val models = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite")
+        val bodyStr = payload.toString()
+        var lastCode = 0
 
-        return try {
-            http.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return JarvisReply("My link to Gemini returned an error, Sir. Please verify your API key.")
-                }
-                val root = JSONObject(raw)
-                val text = root.getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-                    .trim()
-                val parsed = JSONObject(text)
-                val transcript = parsed.optString("transcript", knownText ?: "").trim()
-                val reply = parsed.optString("reply", "Right away, Sir.").replace(Regex("[*_`#]"), "").trim()
-                val action = parsed.optString("action", "none").trim().lowercase()
-                val target = parsed.optString("target", "").trim()
+        for (model in models) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+            val req = Request.Builder()
+                .url(url)
+                .addHeader("x-goog-api-key", key)
+                .post(bodyStr.toRequestBody("application/json".toMediaType()))
+                .build()
+            try {
+                http.newCall(req).execute().use { resp ->
+                    lastCode = resp.code
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        if (lastCode == 400 || lastCode == 401 || lastCode == 403) {
+                            return JarvisReply("Gemini rejected the API key with code $lastCode, Sir. Please check your Gemini API key in the control panel.")
+                        }
+                        return@use
+                    }
+                    val root = JSONObject(raw)
+                    val text = root.getJSONArray("candidates")
+                        .getJSONObject(0)
+                        .getJSONObject("content")
+                        .getJSONArray("parts")
+                        .getJSONObject(0)
+                        .getString("text")
+                        .trim()
+                    val parsed = JSONObject(text)
+                    val transcript = parsed.optString("transcript", knownText ?: "").trim()
+                    val reply = parsed.optString("reply", "Right away, Sir.").replace(Regex("[*_`#]"), "").trim()
+                    val action = parsed.optString("action", "none").trim().lowercase()
+                    val target = parsed.optString("target", "").trim()
 
-                if (transcript.isNotEmpty()) {
-                    history.addLast("user" to transcript)
-                    history.addLast("model" to reply)
-                    while (history.size > 10) history.removeFirst()
+                    if (transcript.isNotEmpty()) {
+                        history.addLast("user" to transcript)
+                        history.addLast("model" to reply)
+                        while (history.size > 10) history.removeFirst()
+                    }
+                    return JarvisReply(reply, action, target, transcript)
                 }
-                JarvisReply(reply, action, target, transcript)
+            } catch (_: Exception) {
+                lastCode = -1
             }
-        } catch (_: Exception) {
-            JarvisReply("I am unable to reach the server right now, Sir.")
+        }
+
+        return when (lastCode) {
+            429 -> JarvisReply("Gemini free tier rate limit reached, Sir. Please wait a few seconds.")
+            503 -> JarvisReply("Gemini servers are temporarily busy, Sir. Please try again in a moment.")
+            else -> JarvisReply("I could not reach Gemini right now, code $lastCode, Sir.")
         }
     }
 }

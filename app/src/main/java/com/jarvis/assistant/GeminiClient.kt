@@ -1,5 +1,6 @@
 package com.jarvis.assistant
 
+import android.util.Base64
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -11,34 +12,54 @@ import java.util.concurrent.TimeUnit
 data class JarvisReply(
     val reply: String,
     val action: String = "none",
-    val target: String = ""
+    val target: String = "",
+    val transcript: String = ""
 )
 
 class GeminiClient(private val prefs: Prefs) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
     private val history = ArrayDeque<Pair<String, String>>()
 
-    fun ask(userText: String): JarvisReply {
-        val key = prefs.apiKey
-        if (key.isEmpty()) {
-            return JarvisReply("Please long press the orb to enter your Gemini API key, Sir.")
-        }
-
-        val systemPrompt = """
+    private fun systemPrompt(): String = """
 You are J.A.R.V.I.S., Iron Man's personal AI assistant on Android.
 STRICT RULES:
-- Reply ONLY in calm, concise English (1 to 2 short sentences). Always address the user as Sir.
+- Reply STRICTLY in English ONLY. Never use Bengali, Hindi, or any other language even if the user speaks with an Indian accent or mixes words.
+- Keep replies calm and concise (1 to 2 short sentences). Always address the user as Sir.
 - Never use markdown, asterisks, bullet symbols, or emojis.
-- Return ONLY valid JSON: {"reply":"...","action":"...","target":"..."}
+- Return ONLY valid JSON: {"transcript":"...","reply":"...","action":"...","target":"..."}
 - Valid actions:
   none, open_app, call, torch_on, torch_off, vol_up, vol_down, vol_mute, vol_max,
-  notifications, clear_notifications, alarm, good_night, youtube, weather, standby.
+  notifications, clear_notifications, alarm, good_night, youtube, weather, standby, open_jarvis.
+- Use "open_jarvis" ONLY if the user explicitly asks to open or show the Jarvis screen/orb.
+- Use "standby" if the user says standby, go to sleep, stop, thank you, or that's all.
 - For alarm, set target as "HH:MM" (24-hour). For open_app, target is the app name. For call, target is contact name or number. For youtube, target is the search query.
 """.trimIndent()
+
+    fun ask(userText: String): JarvisReply {
+        val parts = JSONArray().put(JSONObject().put("text", userText))
+        return sendRequest(parts, userText)
+    }
+
+    fun askAudio(wavBytes: ByteArray): JarvisReply {
+        val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val parts = JSONArray()
+            .put(JSONObject().put("inline_data", JSONObject().apply {
+                put("mime_type", "audio/wav")
+                put("data", b64)
+            }))
+            .put(JSONObject().put("text", "Transcribe the spoken command into transcript and respond strictly in English in the required JSON format."))
+        return sendRequest(parts, null)
+    }
+
+    private fun sendRequest(userParts: JSONArray, knownText: String?): JarvisReply {
+        val key = prefs.apiKey
+        if (key.isEmpty()) {
+            return JarvisReply("Please open Jarvis and long press the orb to enter your Gemini API key, Sir.")
+        }
 
         val contents = JSONArray()
         for ((role, msg) in history) {
@@ -49,11 +70,11 @@ STRICT RULES:
         }
         contents.put(JSONObject().apply {
             put("role", "user")
-            put("parts", JSONArray().put(JSONObject().put("text", userText)))
+            put("parts", userParts)
         })
 
         val payload = JSONObject().apply {
-            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt()))))
             put("contents", contents)
             put("generationConfig", JSONObject().apply {
                 put("responseMimeType", "application/json")
@@ -83,15 +104,17 @@ STRICT RULES:
                     .getString("text")
                     .trim()
                 val parsed = JSONObject(text)
+                val transcript = parsed.optString("transcript", knownText ?: "").trim()
                 val reply = parsed.optString("reply", "Right away, Sir.").replace(Regex("[*_`#]"), "").trim()
                 val action = parsed.optString("action", "none").trim().lowercase()
                 val target = parsed.optString("target", "").trim()
 
-                history.addLast("user" to userText)
-                history.addLast("model" to reply)
-                while (history.size > 10) history.removeFirst()
-
-                JarvisReply(reply, action, target)
+                if (transcript.isNotEmpty()) {
+                    history.addLast("user" to transcript)
+                    history.addLast("model" to reply)
+                    while (history.size > 10) history.removeFirst()
+                }
+                JarvisReply(reply, action, target, transcript)
             }
         } catch (_: Exception) {
             JarvisReply("I am unable to reach the server right now, Sir.")

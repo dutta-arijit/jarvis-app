@@ -19,19 +19,24 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.vosk.Model
 import org.vosk.Recognizer
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
+import kotlin.math.sqrt
 
-class JarvisWakeService : Service() {
+class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
     companion object {
         const val CHANNEL_ID = "jarvis_standby_channel"
         const val EXTRA_WAKE = "extra_wake"
@@ -45,7 +50,14 @@ class JarvisWakeService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var audioManager: AudioManager
+    private lateinit var prefs: Prefs
+    private lateinit var phone: PhoneController
+    private lateinit var gemini: GeminiClient
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
     private val runningLoop = AtomicBoolean(false)
+    private val inBgDialog = AtomicBoolean(false)
     private val pausedByOtherApp = AtomicBoolean(false)
     private var workerThread: Thread? = null
     private var voskModel: Model? = null
@@ -55,12 +67,14 @@ class JarvisWakeService : Service() {
             val count = configs?.size ?: 0
             val inCall = audioManager.mode == AudioManager.MODE_IN_CALL ||
                 audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
-            val busy = inCall || count > (if (runningLoop.get()) 1 else 0)
+            val myActive = if (runningLoop.get() || inBgDialog.get()) 1 else 0
+            val busy = inCall || count > myActive
             if (busy) {
                 pausedByOtherApp.set(true)
+                inBgDialog.set(false)
                 stopAudioLoop()
             } else if (pausedByOtherApp.getAndSet(false)) {
-                mainHandler.postDelayed({ if (!isMainActive) startAudioLoop() }, 1500)
+                mainHandler.postDelayed({ if (!isMainActive && !inBgDialog.get()) startAudioLoop() }, 1500)
             }
         }
     }
@@ -68,26 +82,66 @@ class JarvisWakeService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        prefs = Prefs(this)
+        phone = PhoneController(this)
+        gemini = GeminiClient(prefs)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audioManager.registerAudioRecordingCallback(recCallback, mainHandler)
+        tts = TextToSpeech(this, this)
         startForegroundNotification("Standby • Preparing offline wake engine...")
         Thread { initModelAndStart() }.start()
     }
 
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale.UK
+            tts?.setSpeechRate(prefs.speechRate)
+            tts?.setPitch(prefs.speechPitch)
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    when (utteranceId) {
+                        "BG_LISTEN" -> Thread { captureAndAnswer(isFollowUp = false) }.start()
+                        "BG_FOLLOWUP" -> Thread { captureAndAnswer(isFollowUp = true) }.start()
+                        "BG_STANDBY" -> {
+                            inBgDialog.set(false)
+                            mainHandler.post {
+                                startForegroundNotification("Standby • Say Hello Jarvis")
+                                if (!isMainActive) startAudioLoop()
+                            }
+                        }
+                    }
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    inBgDialog.set(false)
+                    mainHandler.post { if (!isMainActive) startAudioLoop() }
+                }
+            })
+            ttsReady = true
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PAUSE -> stopAudioLoop()
-            ACTION_RESUME -> if (!isMainActive) startAudioLoop()
-            else -> if (!isMainActive && voskModel != null) startAudioLoop()
+            ACTION_PAUSE -> {
+                inBgDialog.set(false)
+                tts?.stop()
+                stopAudioLoop()
+            }
+            ACTION_RESUME -> if (!isMainActive && !inBgDialog.get()) startAudioLoop()
+            else -> if (!isMainActive && !inBgDialog.get() && voskModel != null) startAudioLoop()
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
+        inBgDialog.set(false)
         mainHandler.removeCallbacksAndMessages(null)
         try { audioManager.unregisterAudioRecordingCallback(recCallback) } catch (_: Exception) {}
         stopAudioLoop()
+        try { tts?.shutdown() } catch (_: Exception) {}
         try { voskModel?.close() } catch (_: Exception) {}
         voskModel = null
         super.onDestroy()
@@ -122,6 +176,19 @@ class JarvisWakeService : Service() {
         }
     }
 
+    private fun speakBg(text: String, nextAction: String) {
+        if (!ttsReady) {
+            if (nextAction == "BG_LISTEN") {
+                Thread { captureAndAnswer(isFollowUp = false) }.start()
+            } else {
+                inBgDialog.set(false)
+                mainHandler.post { if (!isMainActive) startAudioLoop() }
+            }
+            return
+        }
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, nextAction)
+    }
+
     private fun initModelAndStart() {
         try {
             val modelDir = ensureModelReady()
@@ -132,7 +199,7 @@ class JarvisWakeService : Service() {
             }
         } catch (_: Exception) {
             mainHandler.post {
-                startForegroundNotification("Standby • Model download needed (connect internet)")
+                startForegroundNotification("Standby • Connect internet once to download wake model")
             }
         }
     }
@@ -175,7 +242,7 @@ class JarvisWakeService : Service() {
     }
 
     private fun startAudioLoop() {
-        if (isMainActive || pausedByOtherApp.get() || !Prefs(this).bgWakeEnabled) return
+        if (isMainActive || inBgDialog.get() || pausedByOtherApp.get() || !prefs.bgWakeEnabled) return
         val model = voskModel ?: return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         if (!runningLoop.compareAndSet(false, true)) return
@@ -213,7 +280,11 @@ class JarvisWakeService : Service() {
                             low.contains("hi jarvis") || low.contains("ok jarvis")
                         ) {
                             runningLoop.set(false)
-                            mainHandler.post { wakeMainApp() }
+                            inBgDialog.set(true)
+                            mainHandler.post {
+                                startForegroundNotification("Listening in background...")
+                                speakBg("Yes, Sir?", "BG_LISTEN")
+                            }
                             break
                         }
                     }
@@ -226,6 +297,152 @@ class JarvisWakeService : Service() {
                 try { rec?.close() } catch (_: Exception) {}
             }
         }.apply { start() }
+    }
+
+    private fun captureAndAnswer(isFollowUp: Boolean) {
+        if (isMainActive || pausedByOtherApp.get() || !inBgDialog.get()) {
+            inBgDialog.set(false)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            inBgDialog.set(false)
+            return
+        }
+
+        mainHandler.post { startForegroundNotification("Listening in background...") }
+        val wav = recordSilenceStoppedWav(initialTimeoutMs = if (isFollowUp) 3800L else 5000L)
+        if (wav == null || isMainActive || pausedByOtherApp.get()) {
+            inBgDialog.set(false)
+            mainHandler.post {
+                startForegroundNotification("Standby • Say Hello Jarvis")
+                if (!isMainActive) startAudioLoop()
+            }
+            return
+        }
+
+        mainHandler.post { startForegroundNotification("Thinking...") }
+        val r = gemini.askAudio(wav)
+        executeBackgroundReply(r)
+    }
+
+    private fun recordSilenceStoppedWav(initialTimeoutMs: Long): ByteArray? {
+        val sampleRate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+        val recorder = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBuf * 2
+        )
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) return null
+
+        val pcmOut = ByteArrayOutputStream()
+        val buf = ShortArray(1600)
+        var heardSpeech = false
+        var silentMs = 0L
+        var elapsedMs = 0L
+
+        try {
+            recorder.startRecording()
+            while (inBgDialog.get() && !isMainActive && !pausedByOtherApp.get() && elapsedMs < 11000L) {
+                val read = recorder.read(buf, 0, buf.size)
+                if (read <= 0) continue
+                val chunkMs = (read * 1000L) / sampleRate
+                elapsedMs += chunkMs
+
+                var sumSq = 0.0
+                for (i in 0 until read) {
+                    val v = buf[i].toInt()
+                    sumSq += (v * v).toDouble()
+                    pcmOut.write(v and 0xFF)
+                    pcmOut.write((v shr 8) and 0xFF)
+                }
+                val rms = sqrt(sumSq / read)
+                if (rms > 520.0) {
+                    heardSpeech = true
+                    silentMs = 0L
+                } else {
+                    silentMs += chunkMs
+                }
+
+                if (!heardSpeech && elapsedMs >= initialTimeoutMs) return null
+                if (heardSpeech && silentMs >= 1150L) break
+            }
+        } catch (_: Exception) {
+            return null
+        } finally {
+            try { recorder.stop() } catch (_: Exception) {}
+            try { recorder.release() } catch (_: Exception) {}
+        }
+
+        if (!heardSpeech || pcmOut.size() < 4000) return null
+        return wrapPcmAsWav(pcmOut.toByteArray(), sampleRate)
+    }
+
+    private fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int): ByteArray {
+        val totalDataLen = pcm.size + 36
+        val byteRate = sampleRate * 2
+        val header = ByteArray(44)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        header[4] = (totalDataLen and 0xff).toByte(); header[5] = ((totalDataLen shr 8) and 0xff).toByte()
+        header[6] = ((totalDataLen shr 16) and 0xff).toByte(); header[7] = ((totalDataLen shr 24) and 0xff).toByte()
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0
+        header[20] = 1; header[21] = 0; header[22] = 1; header[23] = 0
+        header[24] = (sampleRate and 0xff).toByte(); header[25] = ((sampleRate shr 8) and 0xff).toByte()
+        header[26] = ((sampleRate shr 16) and 0xff).toByte(); header[27] = ((sampleRate shr 24) and 0xff).toByte()
+        header[28] = (byteRate and 0xff).toByte(); header[29] = ((byteRate shr 8) and 0xff).toByte()
+        header[30] = ((byteRate shr 16) and 0xff).toByte(); header[31] = ((byteRate shr 24) and 0xff).toByte()
+        header[32] = 2; header[33] = 0; header[34] = 16; header[35] = 0
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        header[40] = (pcm.size and 0xff).toByte(); header[41] = ((pcm.size shr 8) and 0xff).toByte()
+        header[42] = ((pcm.size shr 16) and 0xff).toByte(); header[43] = ((pcm.size shr 24) and 0xff).toByte()
+        val out = ByteArray(44 + pcm.size)
+        System.arraycopy(header, 0, out, 0, 44)
+        System.arraycopy(pcm, 0, out, 44, pcm.size)
+        return out
+    }
+
+    private fun executeBackgroundReply(r: JarvisReply) {
+        val lowT = r.transcript.lowercase()
+        if (r.action == "standby" || lowT.contains("standby") || lowT.contains("stand by") || lowT.contains("go to sleep")) {
+            mainHandler.post { speakBg("Standing by, Sir.", "BG_STANDBY") }
+            return
+        }
+        if (r.action == "open_jarvis") {
+            inBgDialog.set(false)
+            mainHandler.post { wakeMainApp() }
+            return
+        }
+
+        val (spoken, nextMode) = when (r.action) {
+            "open_app" -> phone.openApp(r.target) to "BG_STANDBY"
+            "call" -> phone.callContact(r.target) to "BG_STANDBY"
+            "torch_on" -> phone.setFlashlight(true) to "BG_FOLLOWUP"
+            "torch_off" -> phone.setFlashlight(false) to "BG_FOLLOWUP"
+            "vol_up" -> phone.adjustVolume("up") to "BG_FOLLOWUP"
+            "vol_down" -> phone.adjustVolume("down") to "BG_FOLLOWUP"
+            "vol_mute" -> phone.adjustVolume("mute") to "BG_FOLLOWUP"
+            "vol_max" -> phone.adjustVolume("max") to "BG_FOLLOWUP"
+            "notifications" -> JarvisNotificationService.getSummary() to "BG_FOLLOWUP"
+            "clear_notifications" -> JarvisNotificationService.clearAll() to "BG_FOLLOWUP"
+            "good_night" -> phone.setGoodNightAlarms() to "BG_STANDBY"
+            "youtube" -> phone.playYouTube(r.target) to "BG_STANDBY"
+            "alarm" -> {
+                val parts = r.target.split(":")
+                val h = parts.getOrNull(0)?.toIntOrNull() ?: 7
+                val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                phone.setAlarm(h, m) to "BG_FOLLOWUP"
+            }
+            "weather" -> phone.getWeatherKolkata() to "BG_FOLLOWUP"
+            else -> r.reply to "BG_FOLLOWUP"
+        }
+
+        mainHandler.post { speakBg(spoken, nextMode) }
     }
 
     private fun stopAudioLoop() {

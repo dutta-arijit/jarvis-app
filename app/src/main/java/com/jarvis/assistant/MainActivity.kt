@@ -322,7 +322,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun startWakeService() {
-        val intent = Intent(this, JarvisWakeService::class.java)
+        val intent = Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_RESUME)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
         } else {
@@ -331,7 +331,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun stopServiceIfNeededForMic() {
-        // JarvisWakeService automatically releases mic when isMainActive = true
+        if (JarvisWakeService.isRunning) {
+            startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_PAUSE))
+        }
     }
 
     private fun setOrbState(s: String) {

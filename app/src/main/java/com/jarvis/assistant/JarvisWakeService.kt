@@ -40,7 +40,7 @@ class JarvisWakeService : Service() {
         const val ACTION_PAUSE = "com.jarvis.assistant.PAUSE_WAKE"
         const val ACTION_RESUME = "com.jarvis.assistant.RESUME_WAKE"
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip"
-        private const val GRAMMAR = """["hello jarvis","hey jarvis","hi jarvis","ok jarvis","jarvis","[unk]"]"""
+        private const val GRAMMAR = """["hello jarvis","hey jarvis","hi jarvis","ok jarvis","[unk]"]"""
         @Volatile var isMainActive = false
         @Volatile var isRunning = false
     }
@@ -144,14 +144,14 @@ class JarvisWakeService : Service() {
     private fun speakBg(text: String, nextAction: String) {
         speaker.speak(text = text, onDone = {
             when (nextAction) {
-                "BG_LISTEN" -> Thread { captureAndAnswer(isFollowUp = false) }.start()
-                "BG_FOLLOWUP" -> Thread { captureAndAnswer(isFollowUp = true) }.start()
+                "BG_LISTEN" -> mainHandler.postDelayed({ Thread { captureAndAnswer(isFollowUp = false) }.start() }, 250)
+                "BG_FOLLOWUP" -> mainHandler.postDelayed({ Thread { captureAndAnswer(isFollowUp = true) }.start() }, 300)
                 else -> {
                     inBgDialog.set(false)
-                    mainHandler.post {
+                    mainHandler.postDelayed({
                         startForegroundNotification("Standby • Say Hello Jarvis")
                         if (!isMainActive) startAudioLoop()
-                    }
+                    }, 450)
                 }
             }
         })
@@ -232,19 +232,25 @@ class JarvisWakeService : Service() {
                 )
                 if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                     runningLoop.set(false)
+                    mainHandler.postDelayed({ if (!isMainActive && !inBgDialog.get()) startAudioLoop() }, 2500)
                     return@Thread
                 }
                 rec = Recognizer(model, sampleRate.toFloat(), GRAMMAR)
                 val buf = ShortArray(2048)
                 recorder.startRecording()
 
+                var needRecover = false
                 while (runningLoop.get() && !isMainActive && !pausedByOtherApp.get()) {
                     val read = recorder.read(buf, 0, buf.size)
+                    if (read < 0) {
+                        needRecover = true
+                        break
+                    }
                     if (read > 0) {
                         val isFinal = rec.acceptWaveForm(buf, read)
                         val json = if (isFinal) rec.result else rec.partialResult
                         val low = json.lowercase()
-                        if (low.contains("jarvis")) {
+                        if (low.contains("hello jarvis") || low.contains("hey jarvis") || low.contains("hi jarvis") || low.contains("ok jarvis")) {
                             runningLoop.set(false)
                             inBgDialog.set(true)
                             mainHandler.post {
@@ -261,6 +267,9 @@ class JarvisWakeService : Service() {
                 try { recorder?.stop() } catch (_: Exception) {}
                 try { recorder?.release() } catch (_: Exception) {}
                 try { rec?.close() } catch (_: Exception) {}
+                if (needRecover && !isMainActive && !inBgDialog.get() && !pausedByOtherApp.get()) {
+                    mainHandler.postDelayed({ startAudioLoop() }, 2200)
+                }
             }
         }.apply { start() }
     }

@@ -5,15 +5,28 @@ import android.content.Context
 class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
 
+    private fun readSecret(key: String): String {
+        val raw = sp.getString(key, "") ?: ""
+        if (raw.isEmpty()) return ""
+        if (raw.startsWith("enc:")) return KeystoreCrypto.decrypt(raw)
+        // Migrate legacy plaintext key seamlessly
+        sp.edit().putString(key, KeystoreCrypto.encrypt(raw)).apply()
+        return raw
+    }
+
+    private fun writeSecret(key: String, value: String) {
+        sp.edit().putString(key, KeystoreCrypto.encrypt(value)).apply()
+    }
+
     var apiKey: String
-        get() = sp.getString("api_key", "") ?: ""
-        set(v) = sp.edit().putString("api_key", v.trim()).apply()
+        get() = readSecret("api_key")
+        set(v) = writeSecret("api_key", v.trim())
 
     var elevenKey: String
-        get() = sp.getString("eleven_key", "") ?: ""
+        get() = readSecret("eleven_key")
         set(v) {
             val clean = v.trim().let { if (it.startsWith("Sk_")) "sk_" + it.substring(3) else it }
-            sp.edit().putString("eleven_key", clean).apply()
+            writeSecret("eleven_key", clean)
         }
 
     var elevenVoiceId: String

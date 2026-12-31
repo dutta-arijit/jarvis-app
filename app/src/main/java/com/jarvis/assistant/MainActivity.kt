@@ -67,6 +67,8 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(0xFF000000.toInt())
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccessFromFileURLs = false
+            settings.allowUniversalAccessFromFileURLs = false
             addJavascriptInterface(OrbBridge(), "AndroidBridge")
             loadUrl("file:///android_asset/orb.html")
         }
@@ -89,6 +91,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemUI()
+        webView.onResume()
+        webView.resumeTimers()
         JarvisWakeService.isMainActive = true
         stopServiceIfNeededForMic()
         if (ttsReady && prefs.apiKey.isNotEmpty()) {
@@ -102,6 +106,8 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         stopListening()
+        webView.onPause()
+        webView.pauseTimers()
         JarvisWakeService.isMainActive = false
         if (prefs.bgWakeEnabled && hasMicPermission()) {
             startWakeService()
@@ -334,6 +340,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun enterStandby() {
         stopListening()
+        webView.onPause()
+        webView.pauseTimers()
         JarvisWakeService.isMainActive = false
         if (prefs.bgWakeEnabled && hasMicPermission()) {
             startWakeService()

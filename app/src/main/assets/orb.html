@@ -22,7 +22,7 @@
 (() => {
   const cv = document.getElementById('c');
   const ctx = cv.getContext('2d');
-  let W = 0, H = 0, R = 140, dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let W = 0, H = 0, R = 140, dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   let targetLevel = 0.08, level = 0.08, state = 'idle', t = 0;
 
   function resize() {
@@ -69,7 +69,10 @@
   cv.addEventListener('pointerup', endPress);
   cv.addEventListener('pointercancel', () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } });
 
+  let rafId = null;
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !rafId) draw(); });
   function draw() {
+    if (document.hidden) { rafId = null; return; }
     t += (state === 'thinking' ? 0.042 : state === 'speaking' ? 0.032 : state === 'listening' ? 0.026 : 0.014);
     const autoWave = state === 'speaking'
       ? 0.35 + 0.35 * Math.abs(Math.sin(t * 3.1) * Math.cos(t * 1.7))
@@ -125,7 +128,7 @@
       ctx.fillRect(sx - sz * 0.5, sy - sz * 0.5, sz, sz);
     }
     ctx.globalCompositeOperation = 'source-over';
-    requestAnimationFrame(draw);
+    rafId = requestAnimationFrame(draw);
   }
   draw();
 })();

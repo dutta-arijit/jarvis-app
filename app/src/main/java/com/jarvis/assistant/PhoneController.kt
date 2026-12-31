@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -42,9 +43,16 @@ class PhoneController(private val ctx: Context) {
         "facebook" to "com.facebook.katana"
     )
 
-    fun openApp(rawName: String): String {
-        val q = rawName.trim().lowercase()
+    fun openApp(rawName: String, fromBackground: Boolean = false): String {
+        val q = rawName.lowercase()
+            .replace(Regex("[^a-z0-9\s]"), " ")
+            .replace(Regex("\b(the|app|application|please|my|jarvis)\b"), " ")
+            .replace(Regex("\s+"), " ")
+            .trim()
         if (q.isEmpty()) return "Which application would you like me to open, Sir?"
+        if (fromBackground && !Settings.canDrawOverlays(ctx)) {
+            return "Please allow Display over other apps for Jarvis in Android settings so I can open apps from the background, Sir."
+        }
         val pm = ctx.packageManager
 
         pkgAliases[q]?.let { pkg ->

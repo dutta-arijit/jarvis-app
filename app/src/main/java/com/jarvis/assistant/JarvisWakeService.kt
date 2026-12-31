@@ -413,20 +413,37 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun executeBackgroundReply(r: JarvisReply) {
-        val lowT = r.transcript.lowercase()
+        val lowT = r.transcript.lowercase().replace(Regex("[^a-z0-9\s:]"), " ").replace(Regex("\s+"), " ").trim()
         if (r.action == "standby" || lowT.contains("standby") || lowT.contains("stand by") || lowT.contains("go to sleep")) {
             mainHandler.post { speakBg("Standing by, Sir.", "BG_STANDBY") }
             return
         }
-        if (r.action == "open_jarvis") {
+        if (r.action == "open_jarvis" || lowT == "open jarvis" || lowT == "show jarvis") {
             inBgDialog.set(false)
             mainHandler.post { wakeMainApp() }
             return
         }
 
-        val (spoken, nextMode) = when (r.action) {
-            "open_app" -> phone.openApp(r.target) to "BG_STANDBY"
-            "call" -> phone.callContact(r.target) to "BG_STANDBY"
+        var act = r.action
+        var tgt = r.target
+        if (act == "none" || act.isEmpty()) {
+            when {
+                lowT.contains("open ") -> { act = "open_app"; tgt = lowT.substringAfter("open ").trim() }
+                lowT.contains("launch ") -> { act = "open_app"; tgt = lowT.substringAfter("launch ").trim() }
+                lowT.contains("call ") -> { act = "call"; tgt = lowT.substringAfter("call ").trim() }
+                lowT.contains("flashlight on") || lowT.contains("torch on") -> act = "torch_on"
+                lowT.contains("flashlight off") || lowT.contains("torch off") -> act = "torch_off"
+                lowT.contains("clear") && lowT.contains("notification") -> act = "clear_notifications"
+                lowT.contains("notification") -> act = "notifications"
+                lowT.contains("volume up") -> act = "vol_up"
+                lowT.contains("volume down") -> act = "vol_down"
+                lowT.contains("mute") -> act = "vol_mute"
+            }
+        }
+
+        val (spoken, nextMode) = when (act) {
+            "open_app" -> phone.openApp(tgt, fromBackground = true) to "BG_STANDBY"
+            "call" -> phone.callContact(tgt) to "BG_STANDBY"
             "torch_on" -> phone.setFlashlight(true) to "BG_FOLLOWUP"
             "torch_off" -> phone.setFlashlight(false) to "BG_FOLLOWUP"
             "vol_up" -> phone.adjustVolume("up") to "BG_FOLLOWUP"
@@ -436,9 +453,9 @@ class JarvisWakeService : Service(), TextToSpeech.OnInitListener {
             "notifications" -> JarvisNotificationService.getSummary() to "BG_FOLLOWUP"
             "clear_notifications" -> JarvisNotificationService.clearAll() to "BG_FOLLOWUP"
             "good_night" -> phone.setGoodNightAlarms() to "BG_STANDBY"
-            "youtube" -> phone.playYouTube(r.target) to "BG_STANDBY"
+            "youtube" -> phone.playYouTube(tgt) to "BG_STANDBY"
             "alarm" -> {
-                val parts = r.target.split(":")
+                val parts = tgt.split(":")
                 val h = parts.getOrNull(0)?.toIntOrNull() ?: 7
                 val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
                 phone.setAlarm(h, m) to "BG_FOLLOWUP"

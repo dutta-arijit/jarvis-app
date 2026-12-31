@@ -179,7 +179,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                         val low = text.lowercase()
                         if (!pendingCommandHandled && low.endsWith("jarvis") && low.length > 7) {
-                            val clean = text.replace(Regex("(?i)\bjarvis\b[.!?]*$"), "").trim()
+                            val clean = text.replace(Regex("(?i)\\bjarvis\\b[.!?]*$"), "").trim()
                             if (clean.isNotEmpty()) {
                                 pendingCommandHandled = true
                                 stopListening()
@@ -226,8 +226,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun handleCommand(raw: String) {
-        val cleaned = raw.replace(Regex("(?i)^(hey|hello|hi|ok)\s+jarvis[,\s]*"), "")
-            .replace(Regex("(?i)[,\s]*jarvis[.!?]*$"), "")
+        val cleaned = raw.replace(Regex("(?i)^(hey|hello|hi|ok)\\s+jarvis[,\\s]*"), "")
+            .replace(Regex("(?i)[,\\s]*jarvis[.!?]*$"), "")
             .trim()
         val low = cleaned.lowercase()
 
@@ -252,7 +252,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
         if (low.startsWith("call ") || low.startsWith("please call ")) {
-            val target = cleaned.replace(Regex("(?i)^(please\s+)?call\s+"), "").trim()
+            val target = cleaned.replace(Regex("(?i)^(please\\s+)?call\\s+"), "").trim()
             val res = phone.callContact(target)
             speak(res, listenAfter = false)
             return

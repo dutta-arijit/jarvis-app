@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.Settings
@@ -250,6 +251,23 @@ class PhoneController(private val ctx: Context) {
             }
         } catch (_: Exception) {
             "I could not fetch the Kolkata weather right now, Sir."
+        }
+    }
+
+    fun lockPhone(): String = JarvisAccessibilityService.lockScreen()
+
+    @Suppress("DEPRECATION")
+    fun wakeScreen(): String {
+        return try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wl = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "jarvis:wake_screen"
+            )
+            wl.acquire(4000L)
+            "Waking your screen now, Sir."
+        } catch (_: Exception) {
+            "I could not wake the screen, Sir."
         }
     }
 }

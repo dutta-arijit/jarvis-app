@@ -33,7 +33,7 @@ STRICT RULES:
 - Return ONLY valid JSON: {"transcript":"...","reply":"...","action":"...","target":"..."}
 - Valid actions:
   none, open_app, call, torch_on, torch_off, vol_up, vol_down, vol_mute, vol_max,
-  notifications, clear_notifications, alarm, good_night, youtube, weather, standby, open_jarvis.
+  notifications, clear_notifications, alarm, good_night, youtube, weather, standby, open_jarvis, lock_phone, unlock_phone.
 - Use "open_jarvis" ONLY if the user explicitly asks to open or show the Jarvis screen/orb.
 - Use "standby" if the user says standby, go to sleep, stop, thank you, or that's all.
 - For alarm, set target as "HH:MM" (24-hour). For open_app, target is the app name. For call, target is contact name or number. For youtube, target is the search query.

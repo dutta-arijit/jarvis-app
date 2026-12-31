@@ -239,6 +239,14 @@ class MainActivity : AppCompatActivity() {
             speak(phone.setFlashlight(true), listenAfter = true)
             return
         }
+        if (low.contains("unlock") && (low.contains("phone") || low.contains("screen"))) {
+            speak(phone.wakeScreen(), listenAfter = true)
+            return
+        }
+        if (low.contains("lock") && (low.contains("phone") || low.contains("screen"))) {
+            speak(phone.lockPhone(), standbyAfter = true)
+            return
+        }
         if (low.contains("flashlight off") || low.contains("torch off")) {
             speak(phone.setFlashlight(false), listenAfter = true)
             return
@@ -280,6 +288,8 @@ class MainActivity : AppCompatActivity() {
                 val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
                 speak(phone.setAlarm(h, m), listenAfter = true)
             }
+            "lock_phone" -> speak(phone.lockPhone(), standbyAfter = true)
+            "unlock_phone" -> speak(phone.wakeScreen(), listenAfter = true)
             "weather" -> {
                 scope.launch {
                     val w = withContext(Dispatchers.IO) { phone.getWeatherKolkata() }
@@ -377,6 +387,12 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             }
         }
+        val lockBtn = Button(this).apply {
+            text = "4. Allow Screen Lock (Accessibility)"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
         box.addView(keyInput)
         box.addView(elevenKeyInput)
         box.addView(elevenVoiceInput)
@@ -384,6 +400,7 @@ class MainActivity : AppCompatActivity() {
         box.addView(overlayBtn)
         box.addView(notifBtn)
         box.addView(batBtn)
+        box.addView(lockBtn)
 
         AlertDialog.Builder(this)
             .setTitle("J.A.R.V.I.S. Control Panel")

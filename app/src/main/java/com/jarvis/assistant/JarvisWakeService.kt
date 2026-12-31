@@ -407,6 +407,9 @@ class JarvisWakeService : Service() {
                 lowT.contains("volume up") -> act = "vol_up"
                 lowT.contains("volume down") -> act = "vol_down"
                 lowT.contains("mute") -> act = "vol_mute"
+                lowT.contains("unlock") && (lowT.contains("phone") || lowT.contains("screen")) -> act = "unlock_phone"
+                lowT.contains("wake") && lowT.contains("screen") -> act = "unlock_phone"
+                lowT.contains("lock") && (lowT.contains("phone") || lowT.contains("screen")) -> act = "lock_phone"
             }
         }
 
@@ -430,6 +433,8 @@ class JarvisWakeService : Service() {
                 phone.setAlarm(h, m) to "BG_FOLLOWUP"
             }
             "weather" -> phone.getWeatherKolkata() to "BG_FOLLOWUP"
+            "lock_phone" -> phone.lockPhone() to "BG_STANDBY"
+            "unlock_phone" -> phone.wakeScreen() to "BG_FOLLOWUP"
             else -> r.reply to "BG_FOLLOWUP"
         }
 

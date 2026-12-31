@@ -35,6 +35,7 @@ class VoiceSpeaker(
     private var pendingStart: (() -> Unit)? = null
     private var pendingDone: (() -> Unit)? = null
     @Volatile private var seq = 0
+    @Volatile var lastElevenError: String = ""
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
@@ -106,34 +107,66 @@ class VoiceSpeaker(
     }
 
     private fun fetchElevenLabsMp3(text: String, apiKey: String, voiceId: String): File? {
-        return try {
-            val bodyJson = JSONObject().apply {
-                put("text", text)
-                put("model_id", "eleven_turbo_v2_5")
-                put("voice_settings", JSONObject().apply {
-                    put("stability", 0.55)
-                    put("similarity_boost", 0.80)
-                })
-            }
-            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128"
-            val req = Request.Builder()
-                .url(url)
-                .addHeader("xi-api-key", apiKey)
-                .addHeader("Accept", "audio/mpeg")
-                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val out = File(ctx.cacheDir, "jarvis_tts_${System.currentTimeMillis()}.mp3")
-                resp.body?.byteStream()?.use { input ->
-                    FileOutputStream(out).use { fos -> input.copyTo(fos) }
+        val models = listOf("eleven_flash_v2_5", "eleven_multilingual_v2")
+        for (m in models) {
+            try {
+                val bodyJson = JSONObject().apply {
+                    put("text", text)
+                    put("model_id", m)
+                    put("voice_settings", JSONObject().apply {
+                        put("stability", 0.55)
+                        put("similarity_boost", 0.80)
+                    })
                 }
-                if (out.length() > 500) out else null
+                val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128"
+                val req = Request.Builder()
+                    .url(url)
+                    .addHeader("xi-api-key", apiKey)
+                    .addHeader("Accept", "audio/mpeg")
+                    .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val errBody = resp.body?.string()?.take(120).orEmpty()
+                        lastElevenError = "HTTP ${resp.code}: $errBody"
+                        if (resp.code == 401 || resp.code == 404) return null
+                        return@use
+                    }
+                    val out = File(ctx.cacheDir, "jarvis_tts_${System.currentTimeMillis()}.mp3")
+                    resp.body?.byteStream()?.use { input ->
+                        FileOutputStream(out).use { fos -> input.copyTo(fos) }
+                    }
+                    if (out.length() > 500) {
+                        lastElevenError = "OK"
+                        return out
+                    }
+                }
+            } catch (e: Exception) {
+                lastElevenError = e.message ?: "Network error"
             }
-        } catch (_: Exception) {
-            null
         }
+        return null
+    }
+
+    fun testElevenLabs(onResult: (String) -> Unit) {
+        val key = prefs.elevenKey
+        if (key.isEmpty()) {
+            onResult("ElevenLabs API Key is empty")
+            return
+        }
+        val vid = prefs.elevenVoiceId
+        Thread {
+            val f = fetchElevenLabsMp3("Voice systems online, Sir.", key, vid)
+            mainHandler.post {
+                if (f != null) {
+                    onResult("ElevenLabs Connected!")
+                    playMp3(f, null, null) {}
+                } else {
+                    onResult("ElevenLabs Failed: $lastElevenError")
+                }
+            }
+        }.start()
     }
 
     private fun playMp3(file: File, onStart: (() -> Unit)?, onDone: (() -> Unit)?, onFail: () -> Unit) {

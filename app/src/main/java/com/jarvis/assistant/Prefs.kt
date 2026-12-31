@@ -18,7 +18,11 @@ class Prefs(ctx: Context) {
 
     var elevenVoiceId: String
         get() = sp.getString("eleven_voice_id", "onwK4e9ZLuTAKqWW03F9")?.ifBlank { "onwK4e9ZLuTAKqWW03F9" } ?: "onwK4e9ZLuTAKqWW03F9"
-        set(v) = sp.edit().putString("eleven_voice_id", v.trim().ifBlank { "onwK4e9ZLuTAKqWW03F9" }).apply()
+        set(v) {
+            val t = v.trim()
+            val fixed = if (t.equals("onwK4e9ZLuTAKqWW03F9", ignoreCase = true) || t.isEmpty()) "onwK4e9ZLuTAKqWW03F9" else t
+            sp.edit().putString("eleven_voice_id", fixed).apply()
+        }
 
     var bgWakeEnabled: Boolean
         get() = sp.getBoolean("bg_wake", true)

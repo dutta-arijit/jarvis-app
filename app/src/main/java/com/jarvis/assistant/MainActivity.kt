@@ -22,6 +22,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -401,6 +402,17 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
+        val testVoiceBtn = Button(this).apply {
+            text = "Test ElevenLabs Voice"
+            setOnClickListener {
+                prefs.elevenKey = elevenKeyInput.text.toString()
+                prefs.elevenVoiceId = elevenVoiceInput.text.toString()
+                Toast.makeText(this@MainActivity, "Testing ElevenLabs...", Toast.LENGTH_SHORT).show()
+                speaker.testElevenLabs { msg ->
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         box.addView(keyInput)
         box.addView(elevenKeyInput)
         box.addView(elevenVoiceInput)
@@ -409,6 +421,7 @@ class MainActivity : AppCompatActivity() {
         box.addView(notifBtn)
         box.addView(batBtn)
         box.addView(lockBtn)
+        box.addView(testVoiceBtn)
 
         AlertDialog.Builder(this)
             .setTitle("J.A.R.V.I.S. Control Panel")

@@ -38,7 +38,7 @@ class JarvisWakeService : Service() {
         const val ACTION_PAUSE = "com.jarvis.assistant.PAUSE_WAKE"
         const val ACTION_RESUME = "com.jarvis.assistant.RESUME_WAKE"
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip"
-        private const val GRAMMAR = "["hello jarvis","hey jarvis","hi jarvis","ok jarvis","[unk]"]"
+        private const val GRAMMAR = """["hello jarvis","hey jarvis","hi jarvis","ok jarvis","[unk]"]"""
         @Volatile var isMainActive = false
         @Volatile var isRunning = false
     }
@@ -127,7 +127,7 @@ class JarvisWakeService : Service() {
             val modelDir = ensureModelReady()
             voskModel = Model(modelDir.absolutePath)
             mainHandler.post {
-                startForegroundNotification("Standby • Say "Hello Jarvis"")
+                startForegroundNotification("Standby • Say Hello Jarvis")
                 if (!isMainActive) startAudioLoop()
             }
         } catch (_: Exception) {

@@ -24,8 +24,13 @@ class GeminiClient(private val prefs: Prefs) {
 
     private val history = ArrayDeque<Pair<String, String>>()
 
-    private fun systemPrompt(): String = """
-You are J.A.R.V.I.S., Iron Man's personal AI assistant on Android.
+    private fun systemPrompt(): String {
+        val owner = prefs.ownerName
+        return """
+You are J.A.R.V.I.S., a calm, refined British personal AI voice assistant built exclusively for $owner on Android.
+IDENTITY RULES:
+- Your creator, owner, and sole user is $owner.
+- NEVER say Tony Stark, Iron Man, or Stark Industries is your owner or creator. If asked who owns, built, or created you, clearly state that you belong to $owner (for example: "My owner and creator is $owner, Sir.").
 STRICT RULES:
 - Reply STRICTLY in English ONLY. Never use Bengali, Hindi, or any other language even if the user speaks with an Indian accent or mixes words.
 - Keep replies calm and concise (1 to 2 short sentences). Always address the user as Sir.
@@ -38,6 +43,7 @@ STRICT RULES:
 - Use "standby" if the user says standby, go to sleep, stop, thank you, or that's all.
 - For alarm, set target as "HH:MM" (24-hour). For open_app, target is the app name. For call, target is contact name or number. For youtube, target is the search query. For whatsapp, set target as "ContactName|Message text". For timer, set target as total seconds (e.g. "300" for 5 minutes).
 """.trimIndent()
+    }
 
     fun ask(userText: String): JarvisReply {
         val parts = JSONArray().put(JSONObject().put("text", userText))

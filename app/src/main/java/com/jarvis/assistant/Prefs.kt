@@ -53,6 +53,10 @@ class Prefs(ctx: Context) {
         get() = sp.getFloat("voice_threshold", 0.48f)
         set(v) = sp.edit().putFloat("voice_threshold", v).apply()
 
+    var ownerName: String
+        get() = sp.getString("owner_name", "Arijit Dutta")?.ifBlank { "Arijit Dutta" } ?: "Arijit Dutta"
+        set(v) = sp.edit().putString("owner_name", v.trim().ifEmpty { "Arijit Dutta" }).apply()
+
     var speechRate: Float
         get() = sp.getFloat("speech_rate", 1.02f)
         set(v) = sp.edit().putFloat("speech_rate", v).apply()

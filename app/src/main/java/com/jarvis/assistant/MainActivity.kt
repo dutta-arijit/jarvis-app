@@ -442,6 +442,10 @@ class MainActivity : AppCompatActivity() {
             hint = "ElevenLabs Voice ID (default: Daniel)"
             setText(prefs.elevenVoiceId)
         }
+        val ownerInput = EditText(this).apply {
+            hint = "Owner Name (e.g. Arijit Dutta)"
+            setText(prefs.ownerName)
+        }
         val bgCheck = CheckBox(this).apply {
             text = "Background \"Hello Jarvis\" Standby Service"
             isChecked = prefs.bgWakeEnabled
@@ -487,6 +491,7 @@ class MainActivity : AppCompatActivity() {
         box.addView(keyInput)
         box.addView(elevenKeyInput)
         box.addView(elevenVoiceInput)
+        box.addView(ownerInput)
         box.addView(bgCheck)
         box.addView(voiceLockCheck)
         box.addView(overlayBtn)
@@ -502,6 +507,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.apiKey = keyInput.text.toString()
                 prefs.elevenKey = elevenKeyInput.text.toString()
                 prefs.elevenVoiceId = elevenVoiceInput.text.toString()
+                prefs.ownerName = ownerInput.text.toString()
                 prefs.bgWakeEnabled = bgCheck.isChecked
                 if (voiceLockCheck.isChecked && prefs.voicePrint.isEmpty()) {
                     prefs.voiceLockEnabled = false

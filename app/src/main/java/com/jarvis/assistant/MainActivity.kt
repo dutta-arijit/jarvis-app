@@ -22,6 +22,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -387,12 +388,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startVoiceEnrollment() {
+        if (!hasMicPermission()) {
+            Toast.makeText(this, "Microphone permission required", Toast.LENGTH_SHORT).show()
+            requestNeededPermissions()
+            return
+        }
+        stopListening()
+        speaker.stop()
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Voice Lock Setup")
+            .setMessage("Preparing offline voice biometric model...")
+            .setCancelable(false)
+            .show()
+
+        SpeakerVerifier.enrollThreeSamples(
+            ctx = this,
+            onStatus = { status ->
+                mainHandler.post { dlg.setMessage(status) }
+            },
+            onComplete = { ok, msg ->
+                mainHandler.post {
+                    dlg.dismiss()
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    if (ok) {
+                        speak("Voice biometric profile saved, Sir. Only your voice will wake me now.", listenAfter = true)
+                    } else {
+                        startListening()
+                    }
+                }
+            }
+        )
+    }
+
     private fun showSettingsDialog() {
         stopListening()
+        val scroll = ScrollView(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 32, 48, 16)
         }
+        scroll.addView(box)
+
         val keyInput = EditText(this).apply {
             hint = "Paste Gemini API Key"
             setText(prefs.apiKey)
@@ -408,6 +445,10 @@ class MainActivity : AppCompatActivity() {
         val bgCheck = CheckBox(this).apply {
             text = "Background \"Hello Jarvis\" Standby Service"
             isChecked = prefs.bgWakeEnabled
+        }
+        val voiceLockCheck = CheckBox(this).apply {
+            text = "Only My Voice (Speaker Lock)"
+            isChecked = prefs.voiceLockEnabled && prefs.voicePrint.isNotEmpty()
         }
         val overlayBtn = Button(this).apply {
             text = "1. Allow Display Over Other Apps"
@@ -434,23 +475,40 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        var settingsDialog: AlertDialog? = null
+        val enrollBtn = Button(this).apply {
+            text = if (prefs.voicePrint.isNotEmpty()) "5. Re-Enroll My Voice (Enrolled ✓)" else "5. Enroll My Voice (3x)"
+            setOnClickListener {
+                settingsDialog?.dismiss()
+                startVoiceEnrollment()
+            }
+        }
+
         box.addView(keyInput)
         box.addView(elevenKeyInput)
         box.addView(elevenVoiceInput)
         box.addView(bgCheck)
+        box.addView(voiceLockCheck)
         box.addView(overlayBtn)
         box.addView(notifBtn)
         box.addView(batBtn)
         box.addView(lockBtn)
+        box.addView(enrollBtn)
 
-        AlertDialog.Builder(this)
+        settingsDialog = AlertDialog.Builder(this)
             .setTitle("J.A.R.V.I.S. Control Panel")
-            .setView(box)
+            .setView(scroll)
             .setPositiveButton("Save") { _, _ ->
                 prefs.apiKey = keyInput.text.toString()
                 prefs.elevenKey = elevenKeyInput.text.toString()
                 prefs.elevenVoiceId = elevenVoiceInput.text.toString()
                 prefs.bgWakeEnabled = bgCheck.isChecked
+                if (voiceLockCheck.isChecked && prefs.voicePrint.isEmpty()) {
+                    prefs.voiceLockEnabled = false
+                    Toast.makeText(this, "Tap '5. Enroll My Voice (3x)' first to activate Voice Lock.", Toast.LENGTH_LONG).show()
+                } else {
+                    prefs.voiceLockEnabled = voiceLockCheck.isChecked
+                }
                 if (!prefs.bgWakeEnabled) stopService(Intent(this, JarvisWakeService::class.java))
                 speak("Settings updated, Sir.", listenAfter = true)
             }

@@ -21,16 +21,11 @@ import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.vosk.Model
 import org.vosk.Recognizer
+import org.vosk.SpeakerModel
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.zip.ZipInputStream
 import kotlin.math.sqrt
 
 class JarvisWakeService : Service() {
@@ -39,7 +34,6 @@ class JarvisWakeService : Service() {
         const val EXTRA_WAKE = "extra_wake"
         const val ACTION_PAUSE = "com.jarvis.assistant.PAUSE_WAKE"
         const val ACTION_RESUME = "com.jarvis.assistant.RESUME_WAKE"
-        private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip"
         private const val GRAMMAR = """["hello jarvis","hey jarvis","hi jarvis","ok jarvis","[unk]"]"""
         @Volatile var isMainActive = false
         @Volatile var isRunning = false
@@ -57,6 +51,7 @@ class JarvisWakeService : Service() {
     private val pausedByOtherApp = AtomicBoolean(false)
     private var workerThread: Thread? = null
     private var voskModel: Model? = null
+    private var spkModel: SpeakerModel? = null
 
     private val recCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
@@ -107,12 +102,21 @@ class JarvisWakeService : Service() {
         try { audioManager.unregisterAudioRecordingCallback(recCallback) } catch (_: Exception) {}
         stopAudioLoop()
         try { speaker.shutdown() } catch (_: Exception) {}
+        try { spkModel?.close() } catch (_: Exception) {}
         try { voskModel?.close() } catch (_: Exception) {}
+        spkModel = null
         voskModel = null
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun standbyStatus(): String =
+        if (prefs.voiceLockEnabled && prefs.voicePrint.isNotEmpty()) {
+            "Standby • Voice Lock Active"
+        } else {
+            "Standby • Say Hello Jarvis"
+        }
 
     private fun startForegroundNotification(statusText: String) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -149,7 +153,7 @@ class JarvisWakeService : Service() {
                 else -> {
                     inBgDialog.set(false)
                     mainHandler.postDelayed({
-                        startForegroundNotification("Standby • Say Hello Jarvis")
+                        startForegroundNotification(standbyStatus())
                         if (!isMainActive) startAudioLoop()
                     }, 450)
                 }
@@ -159,10 +163,22 @@ class JarvisWakeService : Service() {
 
     private fun initModelAndStart() {
         try {
-            val modelDir = ensureModelReady()
+            val modelDir = SpeakerVerifier.ensureAsrModelReady(this) { msg ->
+                mainHandler.post { startForegroundNotification(msg) }
+            }
             voskModel = Model(modelDir.absolutePath)
+            if (prefs.voiceLockEnabled && prefs.voicePrint.isNotEmpty()) {
+                try {
+                    val spkDir = SpeakerVerifier.ensureSpkModelReady(this) { msg ->
+                        mainHandler.post { startForegroundNotification(msg) }
+                    }
+                    spkModel = SpeakerModel(spkDir.absolutePath)
+                } catch (_: Exception) {
+                    spkModel = null
+                }
+            }
             mainHandler.post {
-                startForegroundNotification("Standby • Say Hello Jarvis")
+                startForegroundNotification(standbyStatus())
                 if (!isMainActive) startAudioLoop()
             }
         } catch (e: Exception) {
@@ -172,42 +188,8 @@ class JarvisWakeService : Service() {
         }
     }
 
-    private fun ensureModelReady(): File {
-        val root = File(filesDir, "vosk_en_in")
-        val nested = File(root, "vosk-model-small-en-in-0.4")
-        if (File(nested, "conf/mfcc.conf").exists()) return nested
-        if (File(root, "conf/mfcc.conf").exists()) return root
-
-        mainHandler.post { startForegroundNotification("Downloading offline wake model (36 MB)...") }
-        root.mkdirs()
-        val zipFile = File(cacheDir, "vosk_model.zip")
-        val http = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
-            .build()
-        http.newCall(Request.Builder().url(MODEL_URL).build()).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            resp.body!!.byteStream().use { input ->
-                FileOutputStream(zipFile).use { output -> input.copyTo(output) }
-            }
-        }
-        ZipInputStream(zipFile.inputStream()).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                val outFile = File(root, entry.name)
-                if (entry.isDirectory) {
-                    outFile.mkdirs()
-                } else {
-                    outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
-            }
-        }
-        zipFile.delete()
-        return if (File(nested, "conf/mfcc.conf").exists()) nested else root
-    }
+    private fun containsWakePhrase(low: String): Boolean =
+        low.contains("hello jarvis") || low.contains("hey jarvis") || low.contains("hi jarvis") || low.contains("ok jarvis")
 
     private fun startAudioLoop() {
         if (isMainActive || inBgDialog.get() || pausedByOtherApp.get() || !prefs.bgWakeEnabled) return
@@ -220,6 +202,17 @@ class JarvisWakeService : Service() {
             var rec: Recognizer? = null
             var needRecover = false
             try {
+                val savedPrint = if (prefs.voiceLockEnabled) SpeakerVerifier.parseSavedPrint(prefs.voicePrint) else null
+                if (savedPrint != null && spkModel == null) {
+                    try {
+                        val spkDir = SpeakerVerifier.ensureSpkModelReady(this)
+                        spkModel = SpeakerModel(spkDir.absolutePath)
+                    } catch (_: Exception) {}
+                }
+                val activeSpk = spkModel
+                val useVoiceLock = savedPrint != null && activeSpk != null
+                val threshold = prefs.voiceThreshold
+
                 val sampleRate = 16000
                 val minBuf = AudioRecord.getMinBufferSize(
                     sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -237,7 +230,11 @@ class JarvisWakeService : Service() {
                     return@Thread
                 }
                 rec = Recognizer(model, sampleRate.toFloat(), GRAMMAR)
+                if (useVoiceLock) {
+                    rec.setSpeakerModel(activeSpk!!)
+                }
                 val buf = ShortArray(2048)
+                var partialWakeAt = 0L
                 recorder.startRecording()
 
                 while (runningLoop.get() && !isMainActive && !pausedByOtherApp.get()) {
@@ -248,16 +245,42 @@ class JarvisWakeService : Service() {
                     }
                     if (read > 0) {
                         val isFinal = rec.acceptWaveForm(buf, read)
-                        val json = if (isFinal) rec.result else rec.partialResult
-                        val low = json.lowercase()
-                        if (low.contains("hello jarvis") || low.contains("hey jarvis") || low.contains("hi jarvis") || low.contains("ok jarvis")) {
-                            runningLoop.set(false)
-                            inBgDialog.set(true)
-                            mainHandler.post {
-                                startForegroundNotification("Wake heard • Listening...")
-                                speakBg("Yes, Sir?", "BG_LISTEN")
+                        if (!useVoiceLock) {
+                            val json = if (isFinal) rec.result else rec.partialResult
+                            if (containsWakePhrase(json.lowercase())) {
+                                triggerWake()
+                                break
                             }
-                            break
+                        } else {
+                            if (isFinal) {
+                                val resJson = rec.result
+                                partialWakeAt = 0L
+                                if (containsWakePhrase(resJson.lowercase()) &&
+                                    SpeakerVerifier.matchesSavedVoice(resJson, savedPrint!!, threshold)
+                                ) {
+                                    triggerWake()
+                                    break
+                                }
+                            } else {
+                                val partialLow = rec.partialResult.lowercase()
+                                if (containsWakePhrase(partialLow)) {
+                                    if (partialWakeAt == 0L) {
+                                        partialWakeAt = System.currentTimeMillis()
+                                    } else if (System.currentTimeMillis() - partialWakeAt >= 850L) {
+                                        val finalJson = rec.finalResult
+                                        partialWakeAt = 0L
+                                        if (containsWakePhrase(finalJson.lowercase()) &&
+                                            SpeakerVerifier.matchesSavedVoice(finalJson, savedPrint!!, threshold)
+                                        ) {
+                                            triggerWake()
+                                            break
+                                        }
+                                        rec.reset()
+                                    }
+                                } else {
+                                    partialWakeAt = 0L
+                                }
+                            }
                         }
                     }
                 }
@@ -272,6 +295,15 @@ class JarvisWakeService : Service() {
                 }
             }
         }.apply { start() }
+    }
+
+    private fun triggerWake() {
+        runningLoop.set(false)
+        inBgDialog.set(true)
+        mainHandler.post {
+            startForegroundNotification("Wake heard • Listening...")
+            speakBg("Yes, Sir?", "BG_LISTEN")
+        }
     }
 
     private fun captureAndAnswer(isFollowUp: Boolean) {
@@ -289,7 +321,7 @@ class JarvisWakeService : Service() {
         if (wav == null || isMainActive || pausedByOtherApp.get()) {
             inBgDialog.set(false)
             mainHandler.post {
-                startForegroundNotification("Standby • Say Hello Jarvis")
+                startForegroundNotification(standbyStatus())
                 if (!isMainActive) startAudioLoop()
             }
             return

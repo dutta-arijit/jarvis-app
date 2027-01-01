@@ -41,6 +41,18 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("bg_wake", true)
         set(v) = sp.edit().putBoolean("bg_wake", v).apply()
 
+    var voiceLockEnabled: Boolean
+        get() = sp.getBoolean("voice_lock_enabled", false)
+        set(v) = sp.edit().putBoolean("voice_lock_enabled", v).apply()
+
+    var voicePrint: String
+        get() = sp.getString("voice_print", "") ?: ""
+        set(v) = sp.edit().putString("voice_print", v).apply()
+
+    var voiceThreshold: Float
+        get() = sp.getFloat("voice_threshold", 0.48f)
+        set(v) = sp.edit().putFloat("voice_threshold", v).apply()
+
     var speechRate: Float
         get() = sp.getFloat("speech_rate", 1.02f)
         set(v) = sp.edit().putFloat("speech_rate", v).apply()

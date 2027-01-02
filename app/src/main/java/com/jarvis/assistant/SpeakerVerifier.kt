@@ -13,12 +13,19 @@ import org.vosk.SpeakerModel
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 import kotlin.math.sqrt
 
 object SpeakerVerifier {
     private const val ASR_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip"
     private const val SPK_URL = "https://alphacephei.com/vosk/models/vosk-model-spk-0.4.zip"
+
+    private val ENROLL_PROMPTS = listOf(
+        "Hello Jarvis, activate my voice lock",
+        "Hey Jarvis, recognize my voice now",
+        "Hello Jarvis, systems online and ready"
+    )
 
     fun ensureAsrModelReady(ctx: Context, onProgress: (String) -> Unit = {}): File {
         val root = File(ctx.filesDir, "vosk_en_in")
@@ -130,6 +137,7 @@ object SpeakerVerifier {
 
     fun enrollThreeSamples(
         ctx: Context,
+        cancelled: AtomicBoolean,
         onStatus: (String) -> Unit,
         onComplete: (Boolean, String) -> Unit
     ) {
@@ -138,29 +146,38 @@ object SpeakerVerifier {
             var spkModel: SpeakerModel? = null
             try {
                 val asrDir = ensureAsrModelReady(ctx, onStatus)
+                if (cancelled.get()) { onComplete(false, "Enrollment cancelled."); return@Thread }
                 val spkDir = ensureSpkModelReady(ctx, onStatus)
+                if (cancelled.get()) { onComplete(false, "Enrollment cancelled."); return@Thread }
+
                 onStatus("Loading offline voice engine...")
                 asrModel = Model(asrDir.absolutePath)
                 spkModel = SpeakerModel(spkDir.absolutePath)
+                // Let Android release previous SpeechRecognizer mic handle cleanly
+                Thread.sleep(450)
 
                 val vectors = mutableListOf<FloatArray>()
-                var sampleIdx = 1
                 var attempts = 0
 
-                while (vectors.size < 3 && attempts < 7) {
+                while (vectors.size < 3 && attempts < 7 && !cancelled.get()) {
                     attempts++
-                    onStatus("Sample $sampleIdx of 3\n\nSay clearly:\n\"Hello Jarvis\"")
-                    val vec = recordSingleSample(asrModel, spkModel)
+                    val idx = vectors.size
+                    val phrase = ENROLL_PROMPTS[idx]
+                    onStatus("Sample ${idx + 1} of 3 (Listening...)\n\nSpeak clearly:\n\"$phrase\"")
+                    val (vec, reason) = recordSingleSample(asrModel, spkModel, cancelled)
+                    if (cancelled.get()) {
+                        onComplete(false, "Enrollment cancelled.")
+                        return@Thread
+                    }
                     if (vec != null) {
                         vectors.add(vec)
-                        sampleIdx++
                         if (vectors.size < 3) {
-                            onStatus("Captured! Get ready for Sample $sampleIdx...")
-                            Thread.sleep(700)
+                            onStatus("Sample ${idx + 1} captured! Get ready for Sample ${idx + 2}...")
+                            Thread.sleep(800)
                         }
                     } else {
-                        onStatus("Didn't hear clearly. Retrying Sample $sampleIdx...")
-                        Thread.sleep(900)
+                        onStatus("$reason\nRetrying Sample ${idx + 1}...")
+                        Thread.sleep(1000)
                     }
                 }
 
@@ -170,8 +187,8 @@ object SpeakerVerifier {
                     prefs.voicePrint = serializePrint(master)
                     prefs.voiceLockEnabled = true
                     onComplete(true, "Voice Lock active! Only your voice will wake JARVIS.")
-                } else {
-                    onComplete(false, "Enrollment failed. Please try in a quieter place.")
+                } else if (!cancelled.get()) {
+                    onComplete(false, "Enrollment failed. Please speak a bit louder in a quiet room.")
                 }
             } catch (e: Exception) {
                 onComplete(false, "Error: ${e.message ?: "enrollment failed"}")
@@ -182,7 +199,11 @@ object SpeakerVerifier {
         }.start()
     }
 
-    private fun recordSingleSample(asrModel: Model, spkModel: SpeakerModel): FloatArray? {
+    private fun recordSingleSample(
+        asrModel: Model,
+        spkModel: SpeakerModel,
+        cancelled: AtomicBoolean
+    ): Pair<FloatArray?, String> {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -194,7 +215,9 @@ object SpeakerVerifier {
             AudioFormat.ENCODING_PCM_16BIT,
             minBuf * 2
         )
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) return null
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            return null to "Microphone busy."
+        }
 
         var rec: Recognizer? = null
         try {
@@ -203,9 +226,13 @@ object SpeakerVerifier {
             var elapsedMs = 0L
             var heardSpeech = false
             var silentMs = 0L
+            var noiseFloor = 85.0
+            var calChunks = 0
+            var maxRms = 0.0
+            var capturedVec: FloatArray? = null
 
             recorder.startRecording()
-            while (elapsedMs < 3800L) {
+            while (elapsedMs < 4800L && !cancelled.get()) {
                 val read = recorder.read(buf, 0, buf.size)
                 if (read <= 0) continue
                 val chunkMs = (read * 1000L) / sampleRate
@@ -217,24 +244,39 @@ object SpeakerVerifier {
                     sumSq += (v * v).toDouble()
                 }
                 val rms = sqrt(sumSq / read)
-                if (rms > 240.0) {
-                    heardSpeech = true
-                    silentMs = 0L
+                if (rms > maxRms) maxRms = rms
+
+                if (calChunks < 2) {
+                    noiseFloor = (noiseFloor + rms) * 0.5
+                    calChunks++
                 } else {
-                    silentMs += chunkMs
+                    val thresh = (noiseFloor * 1.45).coerceIn(80.0, 420.0)
+                    if (rms > thresh) {
+                        heardSpeech = true
+                        silentMs = 0L
+                    } else {
+                        silentMs += chunkMs
+                    }
                 }
 
                 val isFinal = rec.acceptWaveForm(buf, read)
-                if (isFinal && heardSpeech) {
+                if (isFinal) {
                     val v = extractSpkVector(rec.result)
-                    if (v != null) return v
+                    if (v != null) capturedVec = v
                 }
-                if (heardSpeech && silentMs >= 850L && elapsedMs >= 1100L) break
+                if (heardSpeech && silentMs >= 950L && elapsedMs >= 2400L) break
             }
-            if (!heardSpeech) return null
-            return extractSpkVector(rec.finalResult)
-        } catch (_: Exception) {
-            return null
+
+            if (cancelled.get()) return null to "Cancelled."
+            val finalVec = capturedVec ?: extractSpkVector(rec.finalResult)
+            if (finalVec != null) return finalVec to "OK"
+            return if (maxRms < 40.0) {
+                null to "No microphone audio detected (mic may be busy)."
+            } else {
+                null to "Voice was too short — speak the full sentence clearly."
+            }
+        } catch (e: Exception) {
+            return null to "Audio error: ${e.message ?: "retry"}"
         } finally {
             try { recorder.stop() } catch (_: Exception) {}
             try { recorder.release() } catch (_: Exception) {}

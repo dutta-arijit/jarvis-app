@@ -50,7 +50,7 @@ class Prefs(ctx: Context) {
         set(v) = sp.edit().putString("voice_print", v).apply()
 
     var voiceThreshold: Float
-        get() = sp.getFloat("voice_threshold", 0.48f)
+        get() = sp.getFloat("voice_threshold", 0.42f)
         set(v) = sp.edit().putFloat("voice_threshold", v).apply()
 
     var ownerName: String

@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
@@ -396,25 +397,34 @@ class MainActivity : AppCompatActivity() {
         }
         stopListening()
         speaker.stop()
+        val cancelled = AtomicBoolean(false)
         val dlg = AlertDialog.Builder(this)
             .setTitle("Voice Lock Setup")
             .setMessage("Preparing offline voice biometric model...")
             .setCancelable(false)
+            .setNegativeButton("Cancel") { d, _ ->
+                cancelled.set(true)
+                d.dismiss()
+                startListening()
+            }
             .show()
 
         SpeakerVerifier.enrollThreeSamples(
             ctx = this,
+            cancelled = cancelled,
             onStatus = { status ->
-                mainHandler.post { dlg.setMessage(status) }
+                mainHandler.post { if (!cancelled.get()) dlg.setMessage(status) }
             },
             onComplete = { ok, msg ->
                 mainHandler.post {
-                    dlg.dismiss()
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                    if (ok) {
-                        speak("Voice biometric profile saved, Sir. Only your voice will wake me now.", listenAfter = true)
-                    } else {
-                        startListening()
+                    if (dlg.isShowing) dlg.dismiss()
+                    if (!cancelled.get()) {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        if (ok) {
+                            speak("Voice biometric profile saved, Sir. Only your voice will wake me now.", listenAfter = true)
+                        } else {
+                            startListening()
+                        }
                     }
                 }
             }
